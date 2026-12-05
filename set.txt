@@ -1,0 +1,39 @@
+seed 213483
+
+=== Version 1: 18 tracks, 64 min measured from the audio (avg transition score 1.05) ===
+ 1.  - Janis Zielinski - Everytime  [Bbm, 150 BPM]
+      -> no audio analysis for this transition (see the '!' lines above for the reason)
+ 2. tzaar， La Roux - La Roux - Bulletproof (TZAAR techno remix)  [Ebm, 150 BPM]   <- 0.90
+      -> no audio analysis for this transition (see the '!' lines above for the reason)
+ 3. 𝗕𝗥𝗨𝗧𝗔𝗟𝗜𝗦𝗠 ✘ 𝗕𝗔𝗦𝗦𝗘𝗛𝗧 - DXPE - The Soulseeker (Original Mix) [BSSHT002]  [Abm, 150 BPM]   <- 0.99
+      -> no audio analysis for this transition (see the '!' lines above for the reason)
+ 4. Chrissuboi - Southstar - Dancin (extended/looped)(Aaron Smith - Dancin remix)  [Dbm, 149 BPM]   <- 0.99
+      -> no audio analysis for this transition (see the '!' lines above for the reason)
+ 5. Vast Perception - Ternash - Wild Zion [VPFD8.1]  [F#m, 150 BPM]   <- 0.99
+      -> no audio analysis for this transition (see the '!' lines above for the reason)
+ 6. Tétraèdre Records - PLEXØS - Living In Fear [TR013]  [F#m, 150 BPM]   <- 1.10
+      -> no audio analysis for this transition (see the '!' lines above for the reason)
+ 7. xcav.in - TEKKNO - we are the people  [Bm, 150 BPM]   <- 0.99
+      -> no audio analysis for this transition (see the '!' lines above for the reason)
+ 8. Keith Valentine - Keith Valentine - Besoin d'Amour (FREE DL)  [Em, 150 BPM]   <- 0.99
+      -> no audio analysis for this transition (see the '!' lines above for the reason)
+ 9. Teewave Records - Poumtica - Black Betty ( Rave Edit )  [Am, 150 BPM]   <- 0.99
+      -> no audio analysis for this transition (see the '!' lines above for the reason)
+10. Sonjr - Inner Smile Remix  [Dm, 150 BPM]   <- 0.99
+      -> no audio analysis for this transition (see the '!' lines above for the reason)
+11. Etienne Nogues - John Dahlback - Blink ( Etienne Nogues Edit)  [Gm, 150 BPM]   <- 0.99
+      -> no audio analysis for this transition (see the '!' lines above for the reason)
+12. Dusk Records - Will.i.am - Scream And Shout (RESONANCE Edit)  [Gm, 150 BPM]   <- 1.10
+      -> no audio analysis for this transition (see the '!' lines above for the reason)
+13. INSANE INDUSTRY RECORDINGS - 𝐏𝐑𝐄𝐌𝐈𝐄𝐑𝐄 | Dallaniel - Blazin [H33R025]  [Gm, 150 BPM]   <- 1.10
+      -> no audio analysis for this transition (see the '!' lines above for the reason)
+14. Dusk Records - Resonance - Give Me Some More  [Dm, 150 BPM]   <- 0.99
+      -> no audio analysis for this transition (see the '!' lines above for the reason)
+15. MOTZ - MOTZ Premiere: Franky-B - Break It Down [H33RECVA002]  [Am, 150 BPM]   <- 0.99
+      -> no audio analysis for this transition (see the '!' lines above for the reason)
+16. 𝕯𝖊𝖒𝖆𝖎𝖓 𝕶𝖔𝖑𝖑𝖊𝖈𝖙𝖎𝖛 - Acouphènes - La Vie En Rave (Diazepin Overdose) †DK037†  [Em, 150 BPM]   <- 0.99
+      -> no audio analysis for this transition (see the '!' lines above for the reason)
+17. ÅMRTÜM - ÅMRTÜM - Money Man [FREE DOWNLOAD]  [Bm, 150 BPM]   <- 0.99
+      -> no audio analysis for this transition (see the '!' lines above for the reason)
+18. Neo Record - OMAKS - Talking About Techno [NR07]  [F#m, 150 BPM]   <- 0.99
+
