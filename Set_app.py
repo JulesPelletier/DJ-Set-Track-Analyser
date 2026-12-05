@@ -6,13 +6,26 @@ set_app.py - Build a DJ set interactively in your browser, one track at a time.
   python3 set_app.py path/to/Database.xml
   python3 set_app.py --port 9000 --no-browser
 
-Needs rb_compat.py, set_builder.py and transitions.py in the same folder, plus numpy.
+Project layout (this file is the only script in the project folder):
+  set_app.py     this file: starts the app
+  src/           all the other scripts (rb_compat, set_builder, transitions, audiofiles, pipeline, vibes)
+  Pairing/       written by the "Initialize" button: pairs.csv, analysis.json, audio_files.csv
+  Classification/  written by src/vibes.py: vibes.csv and one folder per vibe
+  Sets/          the sets you export from the app
+
+Needs numpy.
 Audio analysis (optional checkbox in the page) also needs: python3 -m pip install librosa
 
 How it works:
+  0. (Optional) "Initialize" reads your XML, checks every audio file and stores the pairing of
+     each track in the Pairing folder. Run it again after you export a new XML.
   1. Search and pick your starting track, and enter how many minutes you will play.
   2. The app suggests 5 tracks that mix well with the last one. Click the one you want.
   3. Repeat until the set covers your time. Export it as a text report and a Rekordbox playlist.
+
+Every track has a "Preview" button: it plays the track and shows its waveform (colours show the
+bass, mids and highs, like Rekordbox). Click or drag on the waveform to jump around. The preview
+plays the audio files listed in your Rekordbox export, straight from your computer.
 
 Everything runs on your own computer (127.0.0.1); nothing is uploaded anywhere.
 """
@@ -21,22 +34,33 @@ import contextlib
 import datetime
 import io
 import json
+import mimetypes
 import os
 import re
 import sys
 import webbrowser
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import threading
 
 import numpy as np
 
-import transitions
-from rb_compat import Scorer, label, load_library, resolve_xml
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "src"))        # the other scripts live in src/
+
+import audiofiles                                    # noqa: E402
+import paths                                         # noqa: E402
+import pipeline                                      # noqa: E402
+import transitions                                   # noqa: E402
+from rb_compat import Scorer, label, load_library, resolve_xml    # noqa: E402
 from set_builder import (DEFAULT_PLAY_FRACTION, DEFAULT_SECONDS, Context, next_scores,
                          plan_set, write_playlist_xml)
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-SETS_DIR = os.path.join(HERE, "sets")
+SETS_DIR = paths.SETS_DIR
 SUGGESTIONS = 5
+AUDIO_TYPES = {".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".mp4": "audio/mp4",
+               ".aac": "audio/aac", ".flac": "audio/flac", ".ogg": "audio/ogg", ".oga": "audio/ogg",
+               ".opus": "audio/ogg", ".aif": "audio/aiff", ".aiff": "audio/aiff"}
 
 
 class App:
@@ -47,6 +71,8 @@ class App:
             sys.exit("No tracks found. Is this a Rekordbox XML export?")
         self.scorer = Scorer(self.tracks)
         self.ctx = Context(self.tracks)
+        self.init_lock = threading.Lock()
+        self.init = {"state": "idle", "step": "", "done": 0, "total": 0, "error": None}
         self.infos = {}      # audio analysis cache: track index -> info or None
         self.errors = {}     # track index -> why the analysis failed
 
@@ -77,8 +103,7 @@ class App:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 info = transitions.analyze_file(
-                    transitions.location_to_path(t.get("location", "")),
-                    t["bpm"], t.get("first_beat", 0.0))
+                    audiofiles.audio_path(t), t["bpm"], t.get("first_beat", 0.0))
             self.infos[i] = info
             if info is None:
                 lines = [ln.strip().lstrip("!").strip() for ln in buf.getvalue().splitlines()
@@ -185,6 +210,34 @@ class App:
                     lines.append("      -> no audio analysis for this transition")
         return "\n".join(lines) + "\n"
 
+    # --- "Initialize": XML analysis + pairing, run in the background -----------------------
+    def init_status(self):
+        with self.init_lock:
+            st = dict(self.init)
+        st["summary"] = pipeline.read_summary()
+        return st
+
+    def start_init(self):
+        with self.init_lock:
+            if self.init["state"] == "running":
+                return self.init_status()
+            self.init = {"state": "running", "step": "Reading the library", "done": 0,
+                         "total": 0, "error": None}
+        threading.Thread(target=self._run_init, daemon=True).start()
+        return self.init_status()
+
+    def _run_init(self):
+        def progress(step, done, total):
+            with self.init_lock:
+                self.init.update(step=step, done=done, total=total)
+        try:
+            pipeline.initialize(self.xml, self.tracks, self.scorer, progress=progress)
+            state, error = "done", None
+        except Exception as exc:                 # shown in the page; the app keeps running
+            state, error = "error", f"{type(exc).__name__}: {exc}"
+        with self.init_lock:
+            self.init.update(state=state, error=error)
+
     def export(self, p):
         path, minutes, frac, use_audio = self.read_settings(p)
         self.check_path(path)
@@ -219,9 +272,75 @@ def make_handler(app):
             self.end_headers()
             self.wfile.write(body)
 
+        def serve_audio(self, raw):
+            """Stream a track's audio file, with Range support so the player can seek."""
+            try:
+                idx = int(raw.split("?")[0])
+                path = audiofiles.audio_path(app.tracks[idx])
+            except (ValueError, IndexError):
+                return self.send(404, json.dumps({"error": "unknown track"}))
+            if not path or not os.path.isfile(path):
+                msg = (f"Audio file not found: {path or 'no file location in the XML'}. "
+                       "Run python3 src/audiofiles.py to check your Music folder.")
+                print(f"[audio] {label(app.tracks[idx])}: {msg}")
+                return self.send(404, json.dumps({"error": msg}))
+            if audiofiles.is_protected(path):
+                print(f"[audio] {label(app.tracks[idx])}: protected Apple Music file")
+                return self.send(415, json.dumps({"error": (
+                    "This is a protected Apple Music file (DRM): it cannot be played here.")}))
+            try:
+                open(path, "rb").close()
+            except OSError as exc:
+                msg = (f"The file exists but cannot be read ({exc.strerror}): {path}. On a Mac, allow "
+                       "Terminal in System Settings > Privacy & Security > Files and Folders.")
+                print(f"[audio] {label(app.tracks[idx])}: {msg}")
+                return self.send(403, json.dumps({"error": msg}))
+            size = os.path.getsize(path)
+            ctype = (AUDIO_TYPES.get(os.path.splitext(path)[1].lower())
+                     or mimetypes.guess_type(path)[0] or "application/octet-stream")
+            start, end, status = 0, size - 1, 200
+            m = re.match(r"bytes=(\d*)-(\d*)$", (self.headers.get("Range") or "").strip())
+            if m and (m.group(1) or m.group(2)):
+                if m.group(1):
+                    start = int(m.group(1))
+                    if m.group(2):
+                        end = min(int(m.group(2)), size - 1)
+                else:                                   # "last N bytes"
+                    start = max(0, size - int(m.group(2)))
+                if size == 0 or start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    return self.end_headers()
+                status = 206
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(max(0, end - start + 1)))
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.send_header("Cache-Control", "private, max-age=600")
+            self.end_headers()
+            try:
+                with open(path, "rb") as fh:
+                    fh.seek(start)
+                    left = end - start + 1
+                    while left > 0:
+                        chunk = fh.read(min(65536, left))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        left -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass                                    # the browser stopped reading: normal
+
         def do_GET(self):
+            if self.path.startswith("/audio/"):
+                return self.serve_audio(self.path[len("/audio/"):])
             if self.path in ("/", "/index.html"):
                 return self.send(200, PAGE, "text/html; charset=utf-8")
+            if self.path == "/api/init":
+                return self.send(200, json.dumps(app.init_status()))
             if self.path == "/api/tracks":
                 return self.send(200, json.dumps([app.track_json(i) for i in range(len(app.tracks))]))
             if self.path.startswith("/sets/"):
@@ -241,6 +360,8 @@ def make_handler(app):
                 payload = json.loads(self.rfile.read(length) or b"{}")
                 if self.path == "/api/suggest":
                     return self.send(200, json.dumps(app.suggest(payload)))
+                if self.path == "/api/init":
+                    return self.send(200, json.dumps(app.start_init()))
                 if self.path == "/api/export":
                     return self.send(200, json.dumps(app.export(payload)))
                 self.send(404, json.dumps({"error": "not found"}))
@@ -255,15 +376,22 @@ def main():
     ap.add_argument("xml", nargs="?", help="Rekordbox export (default: Database.xml)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--music-folder", action="append",
+                    help="folder with your music, used when a file is not where the XML says "
+                         "(can be repeated)")
     args = ap.parse_args()
+    if args.music_folder:
+        audiofiles.configure(args.music_folder)
 
     app = App(resolve_xml(args.xml))
     print(f"Loaded {len(app.tracks)} tracks from {app.xml}")
+    print(f"Project folder: {paths.ROOT}")
+    print(audiofiles.describe_folders())
 
     server = None
     for port in range(args.port, args.port + 20):
         try:
-            server = HTTPServer(("127.0.0.1", port), make_handler(app))
+            server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app))
             break
         except OSError:
             continue
@@ -347,8 +475,26 @@ PAGE = r"""<!doctype html>
   .trans { margin-top:6px; font-size:13px; color:#b7e8d9; }
   .trans.bad { color:var(--warn); }
   .opts { display:grid; gap:10px; }
-  .opts button.opt-card { text-align:left; padding:12px 14px; width:100%; }
+  .cardwrap { background:var(--panel2); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .cardwrap:has(.opt-card:hover:not(:disabled)) { border-color:var(--accent); }
+  .opts button.opt-card { display:block; background:transparent; border:0; border-radius:0;
+                          text-align:left; padding:12px 14px 6px; width:100%; }
   .opts button.opt-card .ttl { font-size:15px; }
+  .cardwrap .pvrow { padding:0 14px 12px; margin-top:0; }
+  .pvrow { margin-top:8px; }
+  .pv-btn { padding:3px 11px; font-size:12px; border-radius:99px; }
+  .pv-btn.active { border-color:var(--accent); color:#c9baff; }
+  .pv-btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; }
+  .pv-btn svg { flex:none; }
+  .pv { margin-top:8px; background:#12141a; border:1px solid var(--line); border-radius:10px;
+        padding:8px 10px 10px; }
+  .pv-top { display:flex; align-items:center; gap:10px; margin-bottom:6px; font-size:12px; color:var(--muted); }
+  .pv-top .pv-play { width:32px; padding:3px 0; }
+  .pv-time { font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .pv-status { flex:1; min-width:0; font-size:12px; line-height:1.3; white-space:normal; overflow-wrap:anywhere; }
+  .pv-status.bad { color:var(--warn); }
+  .pv-canvas { display:block; width:100%; height:64px; cursor:pointer; border-radius:6px;
+               background:#0c0e12; touch-action:none; }
   .scorepill { float:right; font-size:12px; color:var(--accent2); }
   .actions { display:flex; gap:10px; flex-wrap:wrap; margin-top:16px; }
   .banner { background:#123329; border:1px solid #1f5a49; color:#aef2dc; border-radius:12px;
@@ -361,12 +507,28 @@ PAGE = r"""<!doctype html>
         overflow:auto; font-size:12px; white-space:pre-wrap; }
   a { color:#b8a7ff; }
   .spin { color:var(--muted); padding:8px 0; }
+  .init { display:flex; align-items:center; gap:16px; margin-bottom:18px; }
+  .init .txt { flex:1; min-width:0; }
+  .init .info { color:var(--muted); font-size:13px; margin-top:2px; }
+  .init .info.bad { color:var(--danger); }
+  .init .info.stale { color:var(--warn); }
+  .init .meter { height:6px; background:var(--panel2); border-radius:3px; margin-top:8px; overflow:hidden; }
+  .init .meter div { height:100%; background:var(--accent2); width:0%; transition:width .2s; }
 </style>
 </head>
 <body>
 <header><h1>DJ Set Builder</h1><span id="count"></span></header>
 <main>
   <div id="err" class="err hidden"></div>
+
+  <section id="init" class="card init">
+    <div class="txt">
+      <strong>Library analysis and pairing</strong>
+      <div id="initInfo" class="info">Checking...</div>
+      <div id="initMeter" class="meter hidden"><div></div></div>
+    </div>
+    <button id="initBtn" class="primary" disabled>Initialize</button>
+  </section>
 
   <section id="setup" class="card stack">
     <div>
@@ -512,12 +674,12 @@ async function refresh() {
   const spin = $('#spin');
   spin.textContent = $('#audio').checked ? 'Analysing audio, this can take a few seconds per track...' : 'Finding matches...';
   spin.classList.remove('hidden');
-  document.querySelectorAll('#build button').forEach(b => b.disabled = true);
+  document.querySelectorAll('#build button:not(.pv-btn)').forEach(b => b.disabled = true);
   try { last = await api('/api/suggest', settings()); render(); }
   catch (e) { showError(e.message); }
   busy = false;
   spin.classList.add('hidden');
-  document.querySelectorAll('#build button').forEach(b => b.disabled = false);
+  document.querySelectorAll('#build button:not(.pv-btn)').forEach(b => b.disabled = false);
   $('#undo').disabled = path.length < 2;
   if (last && last.done) $('#shuffle').disabled = true;
 }
@@ -542,6 +704,7 @@ function render() {
     const body = el('div', {},
       el('div', { class: 'ttl' }, t.name), el('div', { class: 'sub' }, t.artist || 'Unknown artist'),
       chip(t.key, 'key'), chip(t.bpm + ' BPM'));
+    body.append(pvRow(idx, markProps(r, k)));
     const p = r.plans && r.plans[k];
     if (r.plans && k < r.plans.length) {
       body.append(p
@@ -563,15 +726,18 @@ function render() {
     $('#pickTitle').textContent = 'Pick the next track';
     r.suggestions.forEach(s => {
       const diff = s.bpm_diff == null ? '' : ' (' + (s.bpm_diff > 0 ? '+' : '') + s.bpm_diff + ')';
-      opts.append(el('button', { class: 'opt-card', onclick: () => pick(s.i) },
-        el('span', { class: 'scorepill' }, 'match ' + s.score.toFixed(2)),
-        el('div', { class: 'ttl' }, s.name),
-        el('div', { class: 'sub' }, s.artist || 'Unknown artist'),
-        chip(s.key, 'key'), chip(s.relation, s.relation === 'same key' || s.relation === 'adjacent key' ? 'good' : ''),
-        chip(s.bpm + ' BPM' + diff), s.genre ? chip(s.genre) : null));
+      opts.append(el('div', { class: 'cardwrap' },
+        el('button', { class: 'opt-card', onclick: () => pick(s.i) },
+          el('span', { class: 'scorepill' }, 'match ' + s.score.toFixed(2)),
+          el('div', { class: 'ttl' }, s.name),
+          el('div', { class: 'sub' }, s.artist || 'Unknown artist'),
+          chip(s.key, 'key'), chip(s.relation, s.relation === 'same key' || s.relation === 'adjacent key' ? 'good' : ''),
+          chip(s.bpm + ' BPM' + diff), s.genre ? chip(s.genre) : null),
+        pvRow(s.i)));
     });
     if (r.message) opts.append(el('div', { class: 'empty' }, r.message));
   }
+  remountPreview();
 }
 function pick(i) { path.push(i); shuffle = 0; $('#exported').replaceChildren(); refresh(); }
 
@@ -586,6 +752,7 @@ $('#start').addEventListener('click', () => {
 $('#shuffle').addEventListener('click', () => { shuffle += 1; refresh(); });
 $('#undo').addEventListener('click', () => { if (path.length > 1) { path.pop(); shuffle = 0; $('#exported').replaceChildren(); refresh(); } });
 $('#restart').addEventListener('click', () => {
+  stopPreview();
   path = []; last = null; showError('');
   $('#build').classList.add('hidden'); $('#setup').classList.remove('hidden');
 });
@@ -603,6 +770,294 @@ $('#export').addEventListener('click', async () => {
       pre);
   } catch (e) { showError(e.message); }
 });
+
+// ---- track preview: play button + coloured waveform (like Rekordbox) ------------------------
+// The coloured waveform needs the browser to decode the whole file, which can be slow or fail on big
+// files. It is OFF: the preview just plays the music, with a seek bar and your transition markers.
+// Set this to true to get the waveform back.
+const WAVEFORM = false;
+const pv = { idx: null, audio: new Audio(), cache: new Map(), data: null, base: null, token: 0,
+             marks: null, fileError: null, seeking: false, raf: 0, el: null };
+pv.audio.preload = 'auto';
+const ICONS = {
+  play: '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 1l7 4-7 4z" fill="currentColor"/></svg>',
+  pause: '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 1h2v8H2zM6 1h2v8H6z" fill="currentColor"/></svg>',
+  close: '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+};
+function setBtn(btn, icon, text) { btn.innerHTML = ICONS[icon] + (text ? '<span>' + text + '</span>' : ''); }   // constant strings only
+const numOrNull = v => (v === undefined || v === null || v === '' || !isFinite(Number(v))) ? null : Number(v);
+const marksOf = slot => ({ in: numOrNull(slot.dataset.in), leave: numOrNull(slot.dataset.leave),
+                           drop: numOrNull(slot.dataset.drop) });
+
+// where the transition markers go, when the audio has been analysed
+function markProps(r, k) {
+  const o = {}, p = r.plans && r.plans[k], prev = r.plans && k > 0 ? r.plans[k - 1] : null;
+  if (p) { o['data-in'] = p.in_time; o['data-leave'] = p.leave_time; }
+  if (prev && prev.b_drop_time != null) o['data-drop'] = prev.b_drop_time;
+  return o;
+}
+function pvRow(i, marks) {
+  const slot = el('div', Object.assign({ class: 'pv-slot', 'data-i': i }, marks || {}));
+  const btn = el('button', { class: 'pv-btn pv-open', 'data-i': i, title: 'Listen to this track',
+    onclick: ev => { ev.stopPropagation(); startPreview(i, slot); } });
+  setBtn(btn, 'play', 'Preview');
+  return el('div', { class: 'pvrow' }, btn, slot);
+}
+function syncButtons() {
+  const playing = pv.idx != null && !pv.audio.paused;
+  document.querySelectorAll('.pv-open').forEach(b => {
+    const active = Number(b.dataset.i) === pv.idx;
+    b.classList.toggle('active', active);
+    if (active) setBtn(b, playing ? 'pause' : 'play', playing ? 'Pause' : 'Play'); else setBtn(b, 'play', 'Preview');
+  });
+  if (pv.playBtn) setBtn(pv.playBtn, playing ? 'pause' : 'play');
+}
+function setStatus(text, bad) { if (pv.status) { pv.status.textContent = text || ''; pv.status.classList.toggle('bad', !!bad); } }
+const duration = () => pv.data ? pv.data.duration : (isFinite(pv.audio.duration) ? pv.audio.duration : 0);
+
+function ensureWidget() {
+  if (pv.el) return;
+  pv.canvas = el('canvas', { class: 'pv-canvas' });
+  pv.canvas.style.height = (WAVEFORM ? 64 : 30) + 'px';
+  pv.playBtn = el('button', { class: 'pv-btn pv-play', title: 'Play / pause', onclick: togglePlay });
+  setBtn(pv.playBtn, 'play');
+  const closeBtn = el('button', { class: 'pv-btn', title: 'Close the preview', onclick: () => stopPreview() });
+  setBtn(closeBtn, 'close');
+  pv.time = el('span', { class: 'pv-time' }, '0:00 / 0:00');
+  pv.status = el('span', { class: 'pv-status' }, '');
+  pv.el = el('div', { class: 'pv' },
+    el('div', { class: 'pv-top' }, pv.playBtn, pv.time, pv.status, closeBtn),
+    pv.canvas);
+
+  const seek = ev => {
+    const r = pv.canvas.getBoundingClientRect(), d = duration();
+    if (d) pv.audio.currentTime = Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)) * d;
+    drawFrame();
+  };
+  pv.canvas.addEventListener('pointerdown', ev => { pv.seeking = true; pv.canvas.setPointerCapture(ev.pointerId); seek(ev); });
+  pv.canvas.addEventListener('pointermove', ev => { if (pv.seeking) seek(ev); });
+  pv.canvas.addEventListener('pointerup', () => { pv.seeking = false; });
+  new ResizeObserver(() => { pv.base = null; drawFrame(); }).observe(pv.canvas);
+
+  const loop = () => { drawFrame(); pv.raf = pv.audio.paused ? 0 : requestAnimationFrame(loop); };
+  pv.audio.addEventListener('play', () => { syncButtons(); cancelAnimationFrame(pv.raf); pv.raf = requestAnimationFrame(loop); });
+  for (const ev of ['pause', 'ended', 'seeked', 'loadedmetadata']) pv.audio.addEventListener(ev, () => { syncButtons(); drawFrame(); });
+  pv.audio.addEventListener('error', async () => {
+    if (pv.idx == null || !pv.audio.getAttribute('src') || pv.fileError) return;
+    const token = pv.token, code = pv.audio.error ? pv.audio.error.code : 0;
+    let msg = null;
+    try {                                  // ask the server why: file missing, protected, unreadable...
+      const r = await fetch('/audio/' + pv.idx, { headers: { Range: 'bytes=0-0' } });
+      if (!r.ok) { try { msg = (await r.json()).error; } catch (_) {} msg = msg || 'The server answered ' + r.status; }
+    } catch (_) { msg = 'The app server does not answer. Is the terminal still running it?'; }
+    if (token !== pv.token) return;
+    if (!msg) msg = code === 4 ? "The file was found, but this browser cannot decode it (try Chrome)."
+                              : "The file was found, but the browser stopped reading it (error " + code + ").";
+    setStatus(msg, true);
+  });
+}
+
+function mountWidget(slot) {
+  ensureWidget();
+  slot.append(pv.el);
+  pv.marks = marksOf(slot);
+  pv.base = null;
+}
+function togglePlay() {
+  if (pv.idx == null) return;
+  if (pv.audio.paused) {
+    if (pv.audio.ended) pv.audio.currentTime = 0;
+    pv.audio.play().catch(onPlayError);
+  } else pv.audio.pause();
+}
+function onPlayError(e) {
+  if (e && e.name === 'AbortError') return;      // switched track while loading: not a problem
+  if (!pv.fileError) setStatus("Can't play this file: " + ((e && e.message) || 'unknown error'), true);
+}
+
+async function startPreview(i, slot) {
+  if (pv.idx === i) { mountWidget(slot); drawFrame(); togglePlay(); syncButtons(); return; }
+  const token = ++pv.token;
+  pv.idx = i;
+  mountWidget(slot);
+  pv.audio.pause();
+  pv.data = pv.cache.get(i) || null; pv.fileError = null;
+  setStatus(pv.data || !WAVEFORM ? '' : 'Loading waveform...');
+  pv.audio.src = '/audio/' + i;
+  pv.audio.play().catch(onPlayError);
+  syncButtons(); drawFrame();
+  if (WAVEFORM && !pv.data) {
+    try {
+      const d = await analyseWave(i);
+      if (token !== pv.token) return;
+      pv.cache.set(i, d); pv.data = d; pv.base = null; setStatus('');
+    } catch (e) {
+      if (token !== pv.token) return;
+      pv.fileError = e.message; setStatus(e.message, true);
+    }
+    drawFrame();
+  }
+}
+function stopPreview() {
+  pv.token++;
+  pv.idx = null; pv.data = null; pv.fileError = null;
+  cancelAnimationFrame(pv.raf);
+  pv.audio.pause(); pv.audio.removeAttribute('src'); pv.audio.load();
+  if (pv.el) pv.el.remove();
+  syncButtons();
+}
+// after the lists are redrawn: put the player back under its track, or stop if it is gone
+function remountPreview() {
+  if (pv.idx == null) { syncButtons(); return; }
+  const q = '.pv-slot[data-i="' + pv.idx + '"]';
+  const slot = document.querySelector('#setlist ' + q) || document.querySelector('#opts ' + q);
+  if (slot) { mountWidget(slot); drawFrame(); syncButtons(); } else stopPreview();
+}
+
+// ---- waveform: decode the file in the browser and measure bass / mids / highs per slice ----
+async function analyseWave(i) {
+  const r = await fetch('/audio/' + i);
+  if (!r.ok) {
+    let m = 'Could not load the audio file';
+    try { m = (await r.json()).error || m; } catch (_) {}
+    throw new Error(m);
+  }
+  const raw = await r.arrayBuffer();
+  const Ctx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  let ab;
+  try { ab = await new Ctx(1, 1, 11025).decodeAudioData(raw); }
+  catch (_) { throw new Error('No waveform: this browser cannot read this audio format.'); }
+  const N = 1600, n = ab.length, fs = ab.sampleRate, nc = ab.numberOfChannels;
+  const ch = []; for (let c = 0; c < nc; c++) ch.push(ab.getChannelData(c));
+  const a1 = 1 - Math.exp(-2 * Math.PI * 200 / fs), a2 = 1 - Math.exp(-2 * Math.PI * 2000 / fs);
+  let l1 = 0, l2 = 0;
+  const pk = new Float32Array(N), eL = new Float32Array(N), eM = new Float32Array(N), eH = new Float32Array(N);
+  for (let b = 0; b < N; b++) {
+    const s0 = Math.floor(b * n / N), s1 = Math.floor((b + 1) * n / N);
+    let p = 0, sl = 0, sm = 0, sh = 0;
+    for (let k = s0; k < s1; k++) {
+      let v = 0; for (let c = 0; c < nc; c++) v += ch[c][k]; v /= nc;
+      l1 += a1 * (v - l1); l2 += a2 * (v - l2);
+      const mi = l2 - l1, hi = v - l2, av = v < 0 ? -v : v;
+      if (av > p) p = av;
+      sl += l1 * l1; sm += mi * mi; sh += hi * hi;
+    }
+    const cnt = Math.max(1, s1 - s0);
+    pk[b] = p; eL[b] = Math.sqrt(sl / cnt); eM[b] = Math.sqrt(sm / cnt); eH[b] = Math.sqrt(sh / cnt);
+  }
+  const pct = (arr, q) => Float32Array.from(arr).sort()[Math.min(arr.length - 1, Math.floor(q * arr.length))] || 1e-9;
+  const aN = pct(pk, 0.98), lN = pct(eL, 0.95), mN = pct(eM, 0.95), hN = pct(eH, 0.95);
+  const amp = new Float32Array(N), rgb = new Uint8Array(N * 3);
+  for (let b = 0; b < N; b++) {
+    // squaring lets the strongest band win, so the colours stay clear instead of blending to grey
+    const l = Math.pow(eL[b] / lN, 2), m = Math.pow(eM[b] / mN, 2), h = 0.6 * Math.pow(eH[b] / hN, 2), sum = l + m + h + 1e-9;
+    rgb[b * 3]     = Math.round((l * 40  + m * 255 + h * 235) / sum);   // bass = blue, mids = amber, highs = white
+    rgb[b * 3 + 1] = Math.round((l * 110 + m * 160 + h * 240) / sum);
+    rgb[b * 3 + 2] = Math.round((l * 255 + m * 30  + h * 255) / sum);
+    amp[b] = Math.pow(Math.min(1, pk[b] / aN), 0.85);
+  }
+  return { amp, rgb, duration: ab.duration };
+}
+
+// ---- drawing -------------------------------------------------------------------------------
+function buildBase() {
+  const W = pv.canvas.width, H = pv.canvas.height, d = pv.data;
+  const off = document.createElement('canvas'); off.width = W; off.height = H;
+  const c = off.getContext('2d');
+  c.fillStyle = 'rgba(255,255,255,0.05)'; c.fillRect(0, Math.floor(H / 2), W, 1);
+  if (!d) { c.fillStyle = 'rgba(255,255,255,0.13)'; c.fillRect(0, Math.round(H / 2 - H * 0.16), W, Math.round(H * 0.32)); }   // plain seek bar
+  if (d) {
+    const N = d.amp.length;
+    for (let x = 0; x < W; x++) {
+      const b = Math.min(N - 1, Math.floor(x / W * N)), hh = Math.max(1, d.amp[b] * (H / 2 - 2));
+      c.fillStyle = 'rgb(' + d.rgb[b * 3] + ',' + d.rgb[b * 3 + 1] + ',' + d.rgb[b * 3 + 2] + ')';
+      c.fillRect(x, H / 2 - hh, 1, hh * 2);
+    }
+  }
+  pv.base = off;
+}
+function drawFrame() {
+  if (pv.idx == null || !pv.canvas || !pv.canvas.isConnected) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(60, Math.round(pv.canvas.clientWidth * dpr)), h = Math.round((WAVEFORM ? 64 : 30) * dpr);
+  if (pv.canvas.width !== w || pv.canvas.height !== h) { pv.canvas.width = w; pv.canvas.height = h; pv.base = null; }
+  if (!pv.base) buildBase();
+  const c = pv.canvas.getContext('2d'), W = pv.canvas.width, H = pv.canvas.height;
+  const dur = duration(), cur = pv.audio.currentTime || 0;
+  const X = t => dur ? Math.min(W, Math.max(0, t / dur * W)) : 0;
+  c.clearRect(0, 0, W, H);
+  c.drawImage(pv.base, 0, 0);
+  const px = X(cur);
+  c.fillStyle = 'rgba(12,14,18,0.55)'; c.fillRect(0, 0, px, H);          // already played: dimmed
+  const m = pv.marks;
+  if (m && dur) {
+    if (m.in != null && m.leave != null) { c.fillStyle = 'rgba(45,212,167,0.16)'; c.fillRect(X(m.in), 0, X(m.leave) - X(m.in), H); }
+    const mark = (t, color, text) => {
+      if (t == null) return;
+      const mx = X(t);
+      c.fillStyle = color; c.fillRect(Math.round(mx), 0, Math.max(1, Math.round(dpr)), H);
+      c.font = Math.round(10 * dpr) + 'px -apple-system, sans-serif';
+      const tw = c.measureText(text).width;
+      c.fillText(text, mx + tw + 8 * dpr > W ? mx - tw - 4 * dpr : mx + 4 * dpr, 11 * dpr);
+    };
+    mark(m.in, '#2dd4a7', 'START NEXT'); mark(m.leave, '#2dd4a7', 'LEAVE'); mark(m.drop, '#ffffff', 'DROP');
+  }
+  c.fillStyle = '#ffffff'; c.fillRect(Math.round(px) - 1, 0, Math.max(2, Math.round(1.5 * dpr)), H);   // playhead
+  pv.time.textContent = fmt(cur) + ' / ' + fmt(dur);
+}
+
+// ---- initialize: XML analysis + pairing ------------------------------------
+let initTimer = null;
+function renderInit(st) {
+  const info = $('#initInfo'), btn = $('#initBtn'), meter = $('#initMeter');
+  const s = st.summary;
+  info.className = 'info';
+  meter.classList.add('hidden');
+  btn.disabled = st.state === 'running';
+  btn.textContent = s ? 'Initialize again' : 'Initialize';
+  if (st.state === 'running') {
+    const pct = st.total ? Math.round(100 * st.done / st.total) : 0;
+    info.textContent = st.step + (st.total ? ` (${st.done} / ${st.total})` : '...');
+    meter.classList.remove('hidden');
+    meter.firstChild.style.width = pct + '%';
+    return;
+  }
+  if (st.state === 'error') {
+    info.classList.add('bad');
+    info.textContent = 'Initialization failed: ' + st.error;
+    return;
+  }
+  if (!s) {
+    info.textContent = 'Not done yet. Reads your XML, checks that every audio file is found and ' +
+      'stores the best matches of each track in the Pairing folder.';
+    return;
+  }
+  const a = s.audio, miss = a.missing + a.ambiguous;
+  let text = 'Done ' + s.created.replace('T', ' ') + ' - ' + s.tracks + ' tracks, ' + s.pairs +
+    ' pairs, ' + s.audio_found + ' audio files found';
+  if (miss) text += ', ' + miss + ' not found (see audio_files.csv)';
+  if (s.audio_protected) text += ', ' + s.audio_protected + ' protected';
+  text += '. Saved in ' + s.folder;
+  if (s.stale) {
+    info.classList.add('stale');
+    text += '. Your XML changed since: restart the app, then initialize again.';
+  }
+  info.textContent = text;
+}
+async function pollInit() {
+  clearTimeout(initTimer);
+  try {
+    const st = await (await fetch('/api/init')).json();
+    renderInit(st);
+    if (st.state === 'running') initTimer = setTimeout(pollInit, 600);
+  } catch (e) { $('#initInfo').textContent = 'Could not read the status: ' + e.message; }
+}
+$('#initBtn').addEventListener('click', async () => {
+  $('#initBtn').disabled = true;
+  try { renderInit(await api('/api/init', {})); } catch (e) { showError(e.message); }
+  pollInit();
+});
+pollInit();
 
 // ---- boot -----------------------------------------------------------------
 fetch('/api/tracks').then(r => r.json()).then(list => {

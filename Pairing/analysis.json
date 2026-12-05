@@ -1,0 +1,26 @@
+{
+  "tracks": 1313,
+  "without_bpm": 26,
+  "without_key": 10,
+  "without_genre": 963,
+  "audio": {
+    "xml": 1146,
+    "remapped": 0,
+    "indexed": 0,
+    "title": 0,
+    "ambiguous": 0,
+    "missing": 167
+  },
+  "audio_found": 1146,
+  "audio_protected": 0,
+  "xml": "/Users/julespelletier/Desktop/Julio Delavega's Mac/Projet Perso/DJ-Set-Track-Analyser/Database.xml",
+  "xml_mtime": 1796497920,
+  "xml_size": 1202977,
+  "created": "2026-12-05T23:45:52",
+  "top": 20,
+  "pairs": 26231,
+  "music_folders": [
+    "/Users/julespelletier/Music/Music/Media.localized"
+  ],
+  "folder": "/Users/julespelletier/Desktop/Julio Delavega's Mac/Projet Perso/DJ-Set-Track-Analyser/Pairing"
+}
