@@ -30,6 +30,50 @@ DEFAULT_PLAY_FRACTION = 0.65   # you play ~65% of each track (35% is cut when mi
 DEFAULT_SECONDS = 300          # used when a track has no duration
 
 
+class Context:
+    """Per-library arrays used when ranking what can follow a track."""
+
+    def __init__(self, tracks):
+        self.bpms = np.array([t["bpm"] for t in tracks], dtype=float)
+        self.artists = np.array([t["artist"].strip().lower() for t in tracks])
+        # one integer per Camelot key (-1 = unknown) so comparisons can be vectorised
+        self.key_code = np.array(
+            [(t["camelot"][0] * 2 + (t["camelot"][1] == "B")) if t["camelot"] else -1
+             for t in tracks])
+
+
+def next_scores(ctx, base_row, path, target_bpm, rng=None, variety=0.0, avoid=None):
+    """Score every track as a possible next track after path[-1].
+    base_row = key/BPM compatibility of path[-1] with each track.
+    Excluded tracks get -inf. Higher is better."""
+    n = len(base_row)
+    row = base_row.astype(float).copy()
+    if rng is not None and variety:
+        row = row + rng.random(n) * variety * (base_row > 0)
+    if avoid is not None:
+        row = row - avoid
+    prev = path[-1]
+
+    # hard exclusions: already played, same artist as the previous track, incompatible
+    row[path] = -np.inf
+    row[(ctx.artists == ctx.artists[prev]) & (ctx.artists != "")] = -np.inf
+    row[base_row <= 0] = -np.inf
+
+    # soft: stay near the target BPM
+    with np.errstate(invalid="ignore"):
+        row = row - np.where(ctx.bpms > 0, 5.0 * np.abs(ctx.bpms - target_bpm) / target_bpm, 0.0)
+
+    # soft: don't sit on the same key for several tracks
+    last = ctx.key_code[path[-1]]
+    if last >= 0:
+        row[ctx.key_code == last] -= 0.15
+    if len(path) >= 2:
+        before = ctx.key_code[path[-2]]
+        if before >= 0 and before != last:
+            row[ctx.key_code == before] -= 0.05
+    return row
+
+
 def build_set(tracks, score, start, length=None, minutes=None, end_bpm=None,
               beam=30, branch=12, variety=0.1, seed=None, avoid=None,
               play_fraction=DEFAULT_PLAY_FRACTION):
@@ -37,9 +81,8 @@ def build_set(tracks, score, start, length=None, minutes=None, end_bpm=None,
     n = len(tracks)
     if avoid is None:
         avoid = np.zeros(n)
-    bpms = np.array([t["bpm"] for t in tracks])
-    artists = np.array([t["artist"].strip().lower() for t in tracks])
-    camelot = [t["camelot"] for t in tracks]
+    ctx = Context(tracks)
+    bpms = ctx.bpms
     secs = [(t.get("seconds") or DEFAULT_SECONDS) * play_fraction for t in tracks]
 
     start_bpm = bpms[start] or 120.0
@@ -69,26 +112,8 @@ def build_set(tracks, score, start, length=None, minutes=None, end_bpm=None,
                 finished.append((avg(cum, path), path, elapsed, True))
                 continue
             prev = path[-1]
-            row = score[prev] + rng.random(n) * variety * (score[prev] > 0) - avoid
-
-            # hard exclusions
-            row[path] = -np.inf
-            row[(artists == artists[prev]) & (artists != "")] = -np.inf
-            row[score[prev] <= 0] = -np.inf
-
-            # soft: follow the BPM curve from start BPM to --end-bpm
             target = start_bpm + (end_bpm - start_bpm) * progress(path, elapsed)
-            with np.errstate(invalid="ignore"):
-                row = row - np.where(bpms > 0, 5.0 * np.abs(bpms - target) / target, 0.0)
-
-            # soft: don't sit on the same key for several tracks
-            recent = [camelot[k] for k in path[-2:]]
-            for j in range(n):
-                if camelot[j] is not None and np.isfinite(row[j]):
-                    if camelot[j] == recent[-1]:
-                        row[j] -= 0.15
-                    elif len(recent) == 2 and camelot[j] == recent[0]:
-                        row[j] -= 0.05
+            row = next_scores(ctx, score[prev], path, target, rng, variety, avoid)
 
             order = [j for j in np.argsort(-row)[:branch] if np.isfinite(row[j])]
             if not order:

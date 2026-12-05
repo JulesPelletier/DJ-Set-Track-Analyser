@@ -132,42 +132,58 @@ def load_library(path):
     return tracks
 
 
+class Scorer:
+    """Key + BPM + genre compatibility. rows(R) scores the tracks in R against the whole
+    library, so you never have to hold the full n x n table in memory."""
+
+    def __init__(self, tracks, genre_bonus=0.1):
+        self.genre_bonus = genre_bonus
+        self.n = len(tracks)
+        self.bpm = np.array([t["bpm"] for t in tracks], dtype=float)
+        keys = [t["camelot"] for t in tracks]
+        self.num = np.array([k[0] if k else 0 for k in keys])
+        self.letter_b = np.array([(k[1] == "B") if k else False for k in keys])
+        self.known = np.array([k is not None for k in keys])
+        self.genres = np.array([t["genre"] for t in tracks])
+
+    def rows(self, R):
+        R = np.atleast_1d(np.asarray(R, dtype=int))
+        # key score
+        d = np.abs(self.num[R][:, None] - self.num[None, :])
+        d = np.minimum(d, 12 - d)
+        same = self.letter_b[R][:, None] == self.letter_b[None, :]
+        ks = np.where(same,
+                      np.select([d == 0, d == 1, d == 2], [1.0, 0.9, 0.5], 0.0),
+                      np.where(d == 0, 0.85, 0.0))
+        unknown = ~(self.known[R][:, None] & self.known[None, :])
+        ks = np.where(unknown, 0.3, ks)
+
+        # bpm score
+        b1 = self.bpm[R][:, None]
+        bs = np.zeros((len(R), self.n))
+        for mult, w in ((1.0, 1.0), (2.0, 0.7), (0.5, 0.7)):
+            with np.errstate(divide="ignore", invalid="ignore"):
+                diff = np.abs(b1 - self.bpm[None, :] * mult) / b1
+            s = np.clip(1 - (diff - 0.02) / 0.06, 0, 1)
+            s = np.where(diff <= 0.02, 1.0, s) * w
+            bs = np.maximum(bs, np.nan_to_num(s))
+        missing = (b1 == 0) | (self.bpm[None, :] == 0)
+        bs = np.where(missing, 0.3, bs)
+
+        score = ks * bs
+        g = self.genres
+        same_genre = (g[R][:, None] == g[None, :]) & (g[R][:, None] != "")
+        score = score * (1 + self.genre_bonus * same_genre)
+        score[np.arange(len(R)), R] = 0       # a track never matches itself
+        return score
+
+    def row(self, i):
+        return self.rows([i])[0]
+
+
 def score_matrix(tracks, genre_bonus=0.1):
-    n = len(tracks)
-    bpm = np.array([t["bpm"] for t in tracks])
-    keys = [t["camelot"] for t in tracks]
-    num = np.array([k[0] if k else 0 for k in keys])
-    let = np.array([(k[1] == "B") if k else False for k in keys])
-    known = np.array([k is not None for k in keys])
-    genres = np.array([t["genre"] for t in tracks])
-
-    # key score, vectorized
-    d = np.abs(num[:, None] - num[None, :])
-    d = np.minimum(d, 12 - d)
-    same = let[:, None] == let[None, :]
-    ks = np.where(same,
-                  np.select([d == 0, d == 1, d == 2], [1.0, 0.9, 0.5], 0.0),
-                  np.where(d == 0, 0.85, 0.0))
-    unknown = ~(known[:, None] & known[None, :])
-    ks = np.where(unknown, 0.3, ks)
-
-    # bpm score, vectorized
-    b1 = bpm[:, None]
-    bs = np.zeros((n, n))
-    for mult, w in ((1.0, 1.0), (2.0, 0.7), (0.5, 0.7)):
-        with np.errstate(divide="ignore", invalid="ignore"):
-            diff = np.abs(b1 - bpm[None, :] * mult) / b1
-        s = np.clip(1 - (diff - 0.02) / 0.06, 0, 1)
-        s = np.where(diff <= 0.02, 1.0, s) * w
-        bs = np.maximum(bs, np.nan_to_num(s))
-    missing = (bpm[:, None] == 0) | (bpm[None, :] == 0)
-    bs = np.where(missing, 0.3, bs)
-
-    score = ks * bs
-    same_genre = (genres[:, None] == genres[None, :]) & (genres[:, None] != "")
-    score = score * (1 + genre_bonus * same_genre)
-    np.fill_diagonal(score, 0)
-    return score
+    sc = Scorer(tracks, genre_bonus)
+    return sc.rows(np.arange(sc.n))
 
 
 def label(t):
