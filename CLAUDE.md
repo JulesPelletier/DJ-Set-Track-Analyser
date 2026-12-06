@@ -9,7 +9,11 @@ Build sets (Rekordbox `Database.xml`), Extract acapellas (audio-separator), Dig 
   - no nested f-strings that reuse the same quote type (`f"{d["k"]}"` is 3.12+ only)
   - no `match` statements
 - Apple Music `.m4p` files are DRM-protected and cannot be read or analysed.
-- Terminal needs permission to read the Music folder (System Settings > Privacy & Security > Files and Folders / Full Disk Access).
+- Terminal needs permission to read the Music folder (System Settings > Privacy & Security > Full Disk Access).
+  Without it, macOS makes the folder look missing; `audiofiles.folder_state()` tells "denied" apart from "missing".
+- Music is read from, in order: the folder chosen in the Extract acapellas page (saved in git-ignored `settings.json`),
+  the project's `Music/` (filled by `python3 src/copy_music.py`), then the Music app library
+  (`~/Music/Music/Media.localized/Music` on recent macOS, or `Media/Music`, or `~/Music/iTunes/iTunes Media/Music`).
 
 ## Layout and imports
 - `Set_app.py` is the only script at the root. Every other module lives in `src/`.
@@ -31,4 +35,5 @@ Build sets (Rekordbox `Database.xml`), Extract acapellas (audio-separator), Dig 
 python3 -m py_compile Set_app.py src/*.py
 python3 Set_app.py --no-browser          # then open http://127.0.0.1:8765/
 python3 src/set_builder.py --start "some title" --tracks 6
+python3 src/copy_music.py --dry-run      # what would be copied into Music/
 ```
