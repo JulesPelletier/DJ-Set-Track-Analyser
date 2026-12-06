@@ -28,7 +28,7 @@ DEFAULT_XML_NAMES = ["Database.xml", "Database", "database.xml"]
 
 def resolve_xml(arg=None):
     """Find the Rekordbox export: the given path (with or without .xml), or Database.xml
-    in the project folder (next to set_app.py), the current folder or src/."""
+    in the project folder (next to Set_app.py), the current folder or src/."""
     folders = [paths.ROOT, os.getcwd(), paths.SRC_DIR]
     candidates = []
     if arg:
@@ -43,7 +43,7 @@ def resolve_xml(arg=None):
         if os.path.isfile(c):
             return c
     sys.exit("Could not find your Rekordbox export" + (f" '{arg}'" if arg else "") +
-             ". Put Database.xml next to set_app.py, or pass its full path.")
+             ". Put Database.xml next to Set_app.py, or pass its full path.")
 
 
 # --- Key handling -----------------------------------------------------------
@@ -108,9 +108,14 @@ def bpm_score(b1, b2):
 def load_library(path):
     root = ET.parse(path).getroot()
     tracks = []
+    seen = set()
     for t in root.iter("TRACK"):
         if t.get("Name") is None:
             continue  # skips playlist references, which only carry a Key attribute
+        location = t.get("Location", "")
+        if location and location in seen:
+            continue  # the same file imported twice in Rekordbox: keep the first entry only
+        seen.add(location)
         try:
             bpm = float(t.get("AverageBpm") or 0)
         except ValueError:

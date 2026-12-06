@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# macOS
+.DS_Store
+
+# Audio: large and personal, kept on your computer only
+Music/
+Acapellas/
+Instrumentals/
+Scraping/audio/

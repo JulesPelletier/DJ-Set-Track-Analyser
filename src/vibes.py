@@ -61,8 +61,7 @@ import numpy as np
 
 import audiofiles
 import paths
-import src.transitions as transitions
-from src.rb_compat import label, load_library, resolve_xml
+from rb_compat import label, load_library, resolve_xml
 
 OUT_DIR = paths.CLASSIFICATION_DIR
 CACHE_PATH = os.path.join(OUT_DIR, "vibes_cache.json")

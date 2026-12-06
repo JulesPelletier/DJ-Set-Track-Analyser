@@ -11,7 +11,7 @@ in your Music folder instead, so previews, transition markers and vibes keep wor
   python3 audiofiles.py --music-folder "/Volumes/Drive/Music"      (several --music-folder allowed)
 
 The default folder is set in DEFAULT_FOLDERS below. The other scripts accept the same
---music-folder option (set_app.py, set_builder.py, vibes.py).
+--music-folder option (Set_app.py, set_builder.py, vibes.py).
 
 How a file is found, in this order:
   1. the location written in the XML, if the file is still there
@@ -25,7 +25,6 @@ A wrong match would play the wrong track, so when in doubt the track is reported
 import argparse
 import os
 import re
-import sys
 import time
 import unicodedata
 

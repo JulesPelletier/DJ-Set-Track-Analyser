@@ -2,7 +2,7 @@
 paths.py - Where everything lives. The only place that knows the folder layout.
 
   DJ-Set-Track-Analyser/
-    set_app.py          start here
+    Set_app.py          start here
     Database.xml        your Rekordbox export
     src/                all the other scripts
     Pairing/            output of the "Initialize" button (pairs.csv, analysis.json, ...)
@@ -15,7 +15,7 @@ paths.py - Where everything lives. The only place that knows the folder layout.
 import os
 
 SRC_DIR = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(SRC_DIR)                      # the project folder (contains set_app.py)
+ROOT = os.path.dirname(SRC_DIR)                      # the project folder (contains Set_app.py)
 PAIRING_DIR = os.path.join(ROOT, "Pairing")
 CLASSIFICATION_DIR = os.path.join(ROOT, "Classification")
 SETS_DIR = os.path.join(ROOT, "Sets")

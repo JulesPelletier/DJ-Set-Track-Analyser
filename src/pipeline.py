@@ -29,7 +29,7 @@ import numpy as np
 
 import audiofiles
 import paths
-from src.rb_compat import Scorer, label, load_library, resolve_xml
+from rb_compat import Scorer, label, load_library, resolve_xml
 
 DEFAULT_TOP = 20
 PAIRS_FILE = "pairs.csv"
