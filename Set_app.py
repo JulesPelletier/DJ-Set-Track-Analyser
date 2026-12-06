@@ -6,12 +6,19 @@ set_app.py - Build a DJ set interactively in your browser, one track at a time.
   python3 set_app.py path/to/Database.xml
   python3 set_app.py --port 9000 --no-browser
 
+The app opens on a landing page with three tools:
+  Build a set        suggestions for the next track, mix points, export
+  Extract acapellas  vocals of the tracks in your library or Music folder (needs ffmpeg + audio-separator)
+  Dig sets           DJ sets and their tracklists from SoundCloud (needs yt-dlp, shazamio for --identify)
+
 Project layout (this file is the only script in the project folder):
   set_app.py     this file: starts the app
-  src/           all the other scripts (rb_compat, set_builder, transitions, audiofiles, pipeline, vibes)
+  src/           all the other scripts (ui_assets.py holds the pages of the tools)
   Pairing/       written by the "Initialize" button: pairs.csv, analysis.json, audio_files.csv
   Classification/  written by src/vibes.py: vibes.csv and one folder per vibe
   Sets/          the sets you export from the app
+  Acapellas/     extracted vocals (Instrumentals/ if you ask for them)
+  Scraping/      sets and tracklists found by "Dig sets" (sets.json, tracks.csv, artists.txt)
 
 Needs numpy.
 Audio analysis (optional checkbox in the page) also needs: python3 -m pip install librosa
@@ -39,6 +46,7 @@ import os
 import re
 import sys
 import webbrowser
+from urllib.parse import parse_qs
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import threading
@@ -51,6 +59,8 @@ sys.path.insert(0, os.path.join(HERE, "src"))        # the other scripts live in
 import audiofiles                                    # noqa: E402
 import paths                                         # noqa: E402
 import pipeline                                      # noqa: E402
+import tools_api                                     # noqa: E402
+import ui_assets                                     # noqa: E402
 import transitions                                   # noqa: E402
 from rb_compat import Scorer, label, load_library, resolve_xml    # noqa: E402
 from set_builder import (DEFAULT_PLAY_FRACTION, DEFAULT_SECONDS, Context, next_scores,
@@ -71,6 +81,7 @@ class App:
             sys.exit("No tracks found. Is this a Rekordbox XML export?")
         self.scorer = Scorer(self.tracks)
         self.ctx = Context(self.tracks)
+        self.tools = tools_api.Tools(self)
         self.init_lock = threading.Lock()
         self.init = {"state": "idle", "step": "", "done": 0, "total": 0, "error": None}
         self.infos = {}      # audio analysis cache: track index -> info or None
@@ -255,6 +266,11 @@ class App:
         return {"txt": base + ".txt", "xml": base + ".xml", "folder": SETS_DIR, "report": text}
 
 
+def render_page():
+    """The page, with the landing page and the tool views (src/ui_assets.py) put in place."""
+    return PAGE.replace("<!--TOOLS_VIEWS-->", ui_assets.HTML)
+
+
 def make_handler(app):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):   # keep the terminal quiet
@@ -271,6 +287,14 @@ def make_handler(app):
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
+
+        def serve_ui(self, name):
+            """The style and script of the tool pages (src/ui_assets.py)."""
+            files = {"tools.css": (ui_assets.CSS, "text/css; charset=utf-8"),
+                     "tools.js": (ui_assets.JS, "text/javascript; charset=utf-8")}
+            if name not in files:
+                return self.send(404, json.dumps({"error": "not found"}))
+            self.send(200, files[name][0], files[name][1])
 
         def serve_audio(self, raw):
             """Stream a track's audio file, with Range support so the player can seek."""
@@ -313,6 +337,8 @@ def make_handler(app):
                     self.send_header("Content-Length", "0")
                     return self.end_headers()
                 status = 206
+            if start == 0:
+                print(f"[audio] {label(app.tracks[idx])}: sending {size / 1e6:.1f} MB from {path}")
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Accept-Ranges", "bytes")
@@ -338,7 +364,17 @@ def make_handler(app):
             if self.path.startswith("/audio/"):
                 return self.serve_audio(self.path[len("/audio/"):])
             if self.path in ("/", "/index.html"):
-                return self.send(200, PAGE, "text/html; charset=utf-8")
+                return self.send(200, render_page(), "text/html; charset=utf-8")
+            if self.path.startswith("/ui/"):
+                return self.serve_ui(self.path[len("/ui/"):].split("?")[0])
+            route, _, qs = self.path.partition("?")
+            if route.startswith("/api/") and route != "/api/tracks" and route != "/api/init":
+                try:
+                    found = app.tools.get(route, {k: v[0] for k, v in parse_qs(qs).items()})
+                except Exception as exc:
+                    return self.send(400, json.dumps({"error": f"{type(exc).__name__}: {exc}"}))
+                if found is not None:
+                    return self.send(200, json.dumps(found))
             if self.path == "/api/init":
                 return self.send(200, json.dumps(app.init_status()))
             if self.path == "/api/tracks":
@@ -364,6 +400,9 @@ def make_handler(app):
                     return self.send(200, json.dumps(app.start_init()))
                 if self.path == "/api/export":
                     return self.send(200, json.dumps(app.export(payload)))
+                found = app.tools.post(self.path, payload)
+                if found is not None:
+                    return self.send(200, json.dumps(found))
                 self.send(404, json.dumps({"error": "not found"}))
             except Exception as exc:        # show the problem in the page instead of crashing
                 self.send(400, json.dumps({"error": f"{type(exc).__name__}: {exc}"}))
@@ -412,7 +451,8 @@ PAGE = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DJ Set Builder</title>
+<title>DJ Toolkit</title>
+<link rel="stylesheet" href="/ui/tools.css">
 <style>
   :root {
     --bg:#0f1115; --panel:#181b22; --panel2:#20242e; --line:#2c313d; --text:#e9ebf1;
@@ -517,10 +557,13 @@ PAGE = r"""<!doctype html>
 </style>
 </head>
 <body>
-<header><h1>DJ Set Builder</h1><span id="count"></span></header>
+<header><button id="homeBtn" class="hidden">&larr; Home</button><h1>DJ Toolkit</h1><span id="count"></span></header>
 <main>
   <div id="err" class="err hidden"></div>
 
+  <!--TOOLS_VIEWS-->
+
+  <div id="view-build" class="view hidden">
   <section id="init" class="card init">
     <div class="txt">
       <strong>Library analysis and pairing</strong>
@@ -583,6 +626,7 @@ PAGE = r"""<!doctype html>
       </div>
     </div>
   </section>
+  </div>
 </main>
 
 <script>
@@ -851,7 +895,8 @@ function ensureWidget() {
       if (!r.ok) { try { msg = (await r.json()).error; } catch (_) {} msg = msg || 'The server answered ' + r.status; }
     } catch (_) { msg = 'The app server does not answer. Is the terminal still running it?'; }
     if (token !== pv.token) return;
-    if (!msg) msg = code === 4 ? "The file was found, but this browser cannot decode it (try Chrome)."
+    if (!msg && !pv.audio.src.startsWith('blob:') && !pv.tried) return loadAsBlob(pv.idx, token);
+    if (!msg) msg = code === 4 ? "The file was found, but this browser cannot decode it."
                               : "The file was found, but the browser stopped reading it (error " + code + ").";
     setStatus(msg, true);
   });
@@ -872,6 +917,8 @@ function togglePlay() {
 }
 function onPlayError(e) {
   if (e && e.name === 'AbortError') return;      // switched track while loading: not a problem
+  if (e && e.name === 'NotSupportedError' && !pv.tried && !pv.audio.src.startsWith('blob:'))
+    return loadAsBlob(pv.idx, pv.token);         // streaming failed: read the whole file instead
   if (!pv.fileError) setStatus("Can't play this file: " + ((e && e.message) || 'unknown error'), true);
 }
 
@@ -883,8 +930,11 @@ async function startPreview(i, slot) {
   pv.audio.pause();
   pv.data = pv.cache.get(i) || null; pv.fileError = null;
   setStatus(pv.data || !WAVEFORM ? '' : 'Loading waveform...');
+  clearTimeout(pv.stallTimer); pv.tried = false; releaseBlob();
   pv.audio.src = '/audio/' + i;
   pv.audio.play().catch(onPlayError);
+  // if the browser has not even opened the stream after 2.5 s, read the whole file instead
+  pv.stallTimer = setTimeout(() => { if (token === pv.token && pv.audio.readyState < 1) loadAsBlob(i, token); }, 2500);
   syncButtons(); drawFrame();
   if (WAVEFORM && !pv.data) {
     try {
@@ -898,7 +948,34 @@ async function startPreview(i, slot) {
     drawFrame();
   }
 }
+function releaseBlob() { if (pv.blobUrl) { URL.revokeObjectURL(pv.blobUrl); pv.blobUrl = null; } }
+// Fallback: fetch the whole file and play it from memory (works when streaming does not)
+async function loadAsBlob(i, token) {
+  if (pv.tried || i == null) return;
+  pv.tried = true;
+  setStatus('Reading the file...');
+  try {
+    const r = await fetch('/audio/' + i);
+    if (token !== pv.token) return;
+    if (!r.ok) {
+      let m = null; try { m = (await r.json()).error; } catch (_) {}
+      pv.fileError = m || 'The server answered ' + r.status; setStatus(pv.fileError, true); return;
+    }
+    const blob = await r.blob();
+    if (token !== pv.token) return;
+    releaseBlob(); pv.blobUrl = URL.createObjectURL(blob);
+    pv.audio.src = pv.blobUrl; setStatus('');
+    pv.audio.play().catch(onPlayError);
+    clearTimeout(pv.stallTimer);
+    pv.stallTimer = setTimeout(() => {
+      if (token === pv.token && pv.audio.readyState < 1)
+        setStatus('The file was read (' + (blob.size / 1e6).toFixed(1) + ' MB, type ' + (blob.type || 'unknown') +
+                  ') but the browser cannot open it.', true);
+    }, 3000);
+  } catch (e) { if (token === pv.token) setStatus('Could not read the file: ' + e.message, true); }
+}
 function stopPreview() {
+  clearTimeout(pv.stallTimer); releaseBlob();
   pv.token++;
   pv.idx = null; pv.data = null; pv.fileError = null;
   cancelAnimationFrame(pv.raf);
@@ -1066,6 +1143,7 @@ fetch('/api/tracks').then(r => r.json()).then(list => {
   $('#count').textContent = tracks.length + ' tracks in your library';
 }).catch(e => showError('Could not load your library: ' + e.message));
 </script>
+<script src="/ui/tools.js"></script>
 </body>
 </html>
 """

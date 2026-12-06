@@ -32,8 +32,8 @@ import unicodedata
 import transitions
 
 DEFAULT_FOLDERS = [
-    "/Users/julespelletier/Music/Music/Media.localized",
-    os.path.expanduser("~/Music/Music/Media.localized"),
+    "/Users/julespelletier/Music/Music/Media/Music",
+    os.path.expanduser("~/Music/Music/Media/Music"),
 ]
 AUDIO_EXTS = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".aif", ".aiff", ".ogg", ".oga", ".opus",
               ".mp4", ".m4p", ".wma"}
