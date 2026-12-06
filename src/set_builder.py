@@ -24,8 +24,8 @@ import xml.etree.ElementTree as ET
 import numpy as np
 
 import audiofiles
-import src.transitions as transitions
-from src.rb_compat import load_library, score_matrix, label, resolve_xml
+import transitions
+from rb_compat import load_library, score_matrix, label, resolve_xml
 
 DEFAULT_PLAY_FRACTION = 0.65   # you play ~65% of each track (35% is cut when mixing)
 DEFAULT_SECONDS = 300          # used when a track has no duration

@@ -1,7 +1,7 @@
 """
 ui_assets.py - The pages of the tools (landing page, acapellas, dig sets), as text.
 
-They are kept in this file so the project has no extra folder to copy around. set_app.py puts
+They are kept in this file so the project has no extra folder to copy around. Set_app.py puts
 HTML into the page and serves CSS and JS at /ui/tools.css and /ui/tools.js.
 """
 
@@ -294,7 +294,7 @@ JS = r"""// Landing page, acapella extraction and set digging. Loaded after the 
     list.replaceChildren();
     if (!rows.length) list.append(h('div', { class: 'empty' }, ac.rows.length ? 'No track matches.'
       : ac.folders.length ? 'No audio files found in your Music folder.'
-      : 'No Music folder found. Start the app with:  python3 set_app.py --music-folder "/path/to/your/music"'));
+      : 'No Music folder found. Start the app with:  python3 Set_app.py --music-folder "/path/to/your/music"'));
     for (const [id, artist, name, status, done] of rows.slice(0, LIMIT)) {
       const ok = status === 'ready';
       const box = h('input', { type: 'checkbox' });

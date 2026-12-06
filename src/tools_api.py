@@ -5,7 +5,7 @@ tools_api.py - What the landing page of the app can do besides building sets.
                       extract their vocals (extract_acapellas.py), in the background.
   Dig sets          : find DJ sets on SoundCloud and their tracklists (dig_sets.py), in the background.
 
-The Tools class is used by set_app.py: each method answers one request of the page.
+The Tools class is used by Set_app.py: each method answers one request of the page.
 """
 import importlib.util
 import json
@@ -195,7 +195,7 @@ class Tools:
                 for s in data]
         return {"sets": sets, "out": paths.SCRAPING_DIR}
 
-    # --- routing (called by set_app.py) ---------------------------------------------------------
+    # --- routing (called by Set_app.py) ---------------------------------------------------------
     def get(self, route, query):
         if route == "/api/home":
             return self.home()

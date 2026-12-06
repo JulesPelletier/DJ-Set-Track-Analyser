@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-set_app.py - Build a DJ set interactively in your browser, one track at a time.
+Set_app.py - Build a DJ set interactively in your browser, one track at a time.
 
-  python3 set_app.py                       (uses Database.xml in this folder)
-  python3 set_app.py path/to/Database.xml
-  python3 set_app.py --port 9000 --no-browser
+  python3 Set_app.py                       (uses Database.xml in this folder)
+  python3 Set_app.py path/to/Database.xml
+  python3 Set_app.py --port 9000 --no-browser
 
 The app opens on a landing page with three tools:
   Build a set        suggestions for the next track, mix points, export
@@ -12,7 +12,7 @@ The app opens on a landing page with three tools:
   Dig sets           DJ sets and their tracklists from SoundCloud (needs yt-dlp, shazamio for --identify)
 
 Project layout (this file is the only script in the project folder):
-  set_app.py     this file: starts the app
+  Set_app.py     this file: starts the app
   src/           all the other scripts (ui_assets.py holds the pages of the tools)
   Pairing/       written by the "Initialize" button: pairs.csv, analysis.json, audio_files.csv
   Classification/  written by src/vibes.py: vibes.csv and one folder per vibe

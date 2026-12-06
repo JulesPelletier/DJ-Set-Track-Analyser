@@ -132,6 +132,9 @@ def list_sets(artist: str, min_minutes: int, max_sets: int, scan_limit: int) -> 
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
+    if info is None:
+        log(f"  ! could not read {url} (no internet, wrong artist name, or yt-dlp needs an update:"
+            " pip install -U yt-dlp)")
     sets = []
     for e in (info or {}).get("entries") or []:
         if not e or (e.get("duration") or 0) < min_minutes * 60:
@@ -251,7 +254,7 @@ async def identify_set(rec: dict, args) -> list[dict]:
     except ImportError:
         sys.exit("shazamio is missing. Install it with:  pip install shazamio")
 
-    log(f"    downloading audio ...")
+    log("    downloading audio ...")
     audio = download_audio(rec["url"], Path(args.out) / "audio")
     shazam = Shazam()
     hits = []
@@ -326,7 +329,7 @@ def main():
     p.add_argument("--clip", type=int, default=12, help="length of each fingerprint clip in seconds (default 12)")
     p.add_argument("--pause", type=float, default=1.5, help="pause between Shazam calls in seconds (default 1.5)")
     p.add_argument("--out", default=paths.SCRAPING_DIR, help="output folder (default: the Scraping folder of the project)")
-    p.add_argument("--keep-audio", action="store_true", help="keep downloaded audio in output/audio")
+    p.add_argument("--keep-audio", action="store_true", help="keep downloaded audio in <out>/audio")
     p.add_argument("--refresh", action="store_true", help="re-process sets already in sets.json")
     args = p.parse_args()
 
