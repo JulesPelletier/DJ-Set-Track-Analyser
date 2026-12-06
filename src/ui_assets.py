@@ -33,6 +33,17 @@ HTML = r"""<div id="view-home" class="view">
         Each acapella is saved as <em>name (Acapella)</em> in <strong id="acOut">the Acapellas folder</strong>.</p>
     </div>
     <div id="acDeps" class="notice hidden"></div>
+    <div id="acFolderNotice" class="notice hidden"></div>
+    <div class="row">
+      <div style="flex:3 1 320px"><label for="acFolder">Music folder</label>
+        <input id="acFolder" type="text" autocomplete="off" spellcheck="false"
+          placeholder="Usual places (project Music folder, then the Music app library)"></div>
+      <div style="flex:0 0 auto; align-self:flex-end" class="toolbar">
+        <button id="acFolderUse" title="Read your music from this folder">Use this folder</button>
+        <button id="acFolderReset" title="Go back to the project Music folder and the Music app library">Reset</button>
+      </div>
+    </div>
+    <p id="acFolderInfo" class="muted" style="margin:0;font-size:13px">To get a folder's path: in Finder, right-click it, hold Option and choose <em>Copy ... as Pathname</em>.</p>
     <div class="row">
       <div><label for="acFormat">File format</label>
         <select id="acFormat"><option>wav</option><option>flac</option><option>mp3</option><option>aiff</option></select></div>
@@ -205,6 +216,7 @@ JS = r"""// Landing page, acapella extraction and set digging. Loaded after the 
       $('#homeBuild').textContent = d.tracks + ' tracks in your library';
       $('#homeAcap').textContent = d.music_folders.length
         ? 'Music folder linked' + (d.acapellas ? ' - ' + d.acapellas + ' acapellas made' : '')
+        : (d.problems || []).some(p => p.state === 'denied') ? 'Music folder blocked by macOS (open to fix)'
         : 'No Music folder found yet';
       $('#homeDig').textContent = d.sets_saved ? d.sets_saved + ' sets saved' : '';
     } catch (_) {}
@@ -268,6 +280,7 @@ JS = r"""// Landing page, acapella extraction and set digging. Loaded after the 
       if (rescan) q.set('rescan', '1');
       const d = await call('/api/acapellas?' + q);
       ac.rows = d.rows; ac.deps = d.deps; ac.folders = d.folders || []; ac.loaded = true;
+      acFolderShow(d);
       $('#acOut').textContent = d.out;
       const problems = [];
       if (!d.deps.ffmpeg) problems.push(['ffmpeg is missing. Install it with', 'brew install ffmpeg']);
@@ -294,7 +307,7 @@ JS = r"""// Landing page, acapella extraction and set digging. Loaded after the 
     list.replaceChildren();
     if (!rows.length) list.append(h('div', { class: 'empty' }, ac.rows.length ? 'No track matches.'
       : ac.folders.length ? 'No audio files found in your Music folder.'
-      : 'No Music folder found. Start the app with:  python3 Set_app.py --music-folder "/path/to/your/music"'));
+      : 'No Music folder could be read. See the message above, or paste the path of your music in the Music folder field.'));
     for (const [id, artist, name, status, done] of rows.slice(0, LIMIT)) {
       const ok = status === 'ready';
       const box = h('input', { type: 'checkbox' });
@@ -324,6 +337,39 @@ JS = r"""// Landing page, acapella extraction and set digging. Loaded after the 
       ', ' + (r.skipped || 0) + ' already done, ' + (r.failed || 0) + ' failed.');
     acCount();
   }
+  function acFolderShow(d) {
+    const box = $('#acFolderNotice'), problems = d.problems || [];
+    box.replaceChildren();
+    if (document.activeElement !== $('#acFolder')) $('#acFolder').value = d.chosen || '';
+    $('#acFolderInfo').textContent = ac.folders.length
+      ? 'Reading from: ' + ac.folders.join('  +  ')
+      : 'No Music folder could be read yet.';
+    const denied = problems.some(p => p.state === 'denied') || (d.walk_errors || []).length;
+    problems.forEach(p => box.append(h('div', null, p.state === 'denied'
+      ? 'macOS does not let Terminal read ' + p.folder + '.' : p.message)));
+    (d.walk_errors || []).forEach(e => box.append(h('div', null, 'Could not read part of the folder: ' + e)));
+    if (denied) {
+      box.append(h('div', null, 'To allow it: System Settings > Privacy & Security > Full Disk Access, turn on Terminal ' +
+        '(or the app you start Set_app.py from), then quit Terminal with Cmd+Q, reopen it and run ', h('code', null, 'python3 Set_app.py'), ' again.'));
+      box.append(h('div', null, 'Or copy your wav, mp3 and flac files into the project once with ', h('code', null, 'python3 src/copy_music.py'), ' and press Rescan.'));
+    }
+    box.classList.toggle('hidden', !box.childNodes.length);
+  }
+  async function acFolderSet(folder) {
+    $('#acFolderUse').disabled = $('#acFolderReset').disabled = true;
+    try {
+      await call('/api/music-folder', { folder });
+      ac.sel.clear();
+      await acLoad(true);
+    } catch (e) {
+      const box = $('#acFolderNotice');
+      box.replaceChildren(h('div', null, e.message.replace(/^ValueError: /, '')));
+      box.classList.remove('hidden');
+    } finally { $('#acFolderUse').disabled = $('#acFolderReset').disabled = false; }
+  }
+  $('#acFolderUse').addEventListener('click', () => acFolderSet($('#acFolder').value));
+  $('#acFolder').addEventListener('keydown', e => { if (e.key === 'Enter') acFolderSet($('#acFolder').value); });
+  $('#acFolderReset').addEventListener('click', () => { $('#acFolder').value = ''; acFolderSet(''); });
   $('#acFormat').addEventListener('change', () => acLoad(false));
   $('#acRescan').addEventListener('click', () => { ac.sel.clear(); acLoad(true); });
   $('#acSearch').addEventListener('input', acRender);

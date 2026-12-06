@@ -304,8 +304,11 @@ def make_handler(app):
             except (ValueError, IndexError):
                 return self.send(404, json.dumps({"error": "unknown track"}))
             if not path or not os.path.isfile(path):
-                msg = (f"Audio file not found: {path or 'no file location in the XML'}. "
-                       "Run python3 src/audiofiles.py to check your Music folder.")
+                if path and audiofiles.folder_state(os.path.dirname(path)) == "denied":
+                    msg = f"Cannot read {path}. {audiofiles.PERMISSION_HELP}"
+                else:
+                    msg = (f"Audio file not found: {path or 'no file location in the XML'}. "
+                           "Run python3 src/audiofiles.py to check your Music folder.")
                 print(f"[audio] {label(app.tracks[idx])}: {msg}")
                 return self.send(404, json.dumps({"error": msg}))
             if audiofiles.is_protected(path):
@@ -315,8 +318,7 @@ def make_handler(app):
             try:
                 open(path, "rb").close()
             except OSError as exc:
-                msg = (f"The file exists but cannot be read ({exc.strerror}): {path}. On a Mac, allow "
-                       "Terminal in System Settings > Privacy & Security > Files and Folders.")
+                msg = f"The file exists but cannot be read ({exc.strerror}): {path}. {audiofiles.PERMISSION_HELP}"
                 print(f"[audio] {label(app.tracks[idx])}: {msg}")
                 return self.send(403, json.dumps({"error": msg}))
             size = os.path.getsize(path)

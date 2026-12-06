@@ -1,4 +1,4 @@
-#!/ucd ../bin/env python3
+#!/usr/bin/env python3
 """
 audiofiles.py - Find the audio file of each track, in your Music folder if needed.
 
@@ -10,8 +10,14 @@ in your Music folder instead, so previews, transition markers and vibes keep wor
   python3 audiofiles.py path/to/Database.xml
   python3 audiofiles.py --music-folder "/Volumes/Drive/Music"      (several --music-folder allowed)
 
-The default folder is set in DEFAULT_FOLDERS below. The other scripts accept the same
---music-folder option (Set_app.py, set_builder.py, vibes.py).
+The folders looked at, in this order: the folder chosen in the app (saved in settings.json), the
+project's own Music/ folder (filled by src/copy_music.py), then the Music app library
+(~/Music/Music/Media.localized/Music, ~/Music/Music/Media/Music or ~/Music/iTunes/iTunes Media/Music).
+The other scripts accept the same --music-folder option (Set_app.py, set_builder.py, vibes.py),
+which replaces that list.
+
+If macOS does not let Terminal read your Music folder, this is reported (instead of "not found") with
+how to allow it.
 
 How a file is found, in this order:
   1. the location written in the XML, if the file is still there
@@ -23,17 +29,22 @@ How a file is found, in this order:
 A wrong match would play the wrong track, so when in doubt the track is reported, not guessed.
 """
 import argparse
+import errno
+import json
 import os
 import re
 import time
 import unicodedata
 
-import transitions
+import paths
 
-DEFAULT_FOLDERS = [
-    "/Users/julespelletier/Music/Music/Media/Music",
-    os.path.expanduser("~/Music/Music/Media/Music"),
-]
+DEFAULT_FOLDERS = [paths.MUSIC_DIR] + paths.APPLE_MUSIC_FOLDERS
+
+PERMISSION_HELP = (
+    "macOS does not let Terminal read this folder. Open System Settings > Privacy & Security > "
+    "Full Disk Access, turn on Terminal (or the app you start Set_app.py from: iTerm, VS Code...), "
+    "then quit Terminal completely (Cmd+Q), open it again and restart the app. "
+    "Or copy your music into the project once with:  python3 src/copy_music.py")
 AUDIO_EXTS = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".aif", ".aiff", ".ogg", ".oga", ".opus",
               ".mp4", ".m4p", ".wma"}
 PROTECTED_EXTS = {".m4p"}        # Apple Music files with copy protection (DRM)
@@ -55,13 +66,98 @@ def is_protected(path):
     return os.path.splitext(path or "")[1].lower() in PROTECTED_EXTS
 
 
+def _denied(err):
+    return isinstance(err, PermissionError) or getattr(err, "errno", None) in (errno.EPERM, errno.EACCES)
+
+
+def folder_state(folder):
+    """'ok', 'missing', 'not_a_folder' or 'denied' (macOS privacy settings block Terminal).
+    os.path.isdir() says False in all these cases, which hid permission problems as 'not found'."""
+    folder = os.path.abspath(os.path.expanduser(folder))
+    try:
+        if not os.path.isdir(folder):
+            os.stat(folder)                           # raises if missing or blocked
+            return "not_a_folder"
+        os.listdir(folder)
+        return "ok"
+    except OSError as err:
+        if _denied(err):
+            return "denied"
+    # missing: is a parent folder blocked? (then macOS hides what is inside)
+    parent = os.path.dirname(folder)
+    while parent and parent != os.path.dirname(parent):
+        if os.path.isdir(parent):
+            try:
+                os.listdir(parent)
+            except OSError as err:
+                if _denied(err):
+                    return "denied"
+            return "missing"
+        parent = os.path.dirname(parent)
+    return "missing"
+
+
+def blocked_root(folder):
+    """The highest folder macOS blocks on the way to folder (~/Music rather than each folder in it)."""
+    folder = os.path.abspath(os.path.expanduser(folder))
+    while os.path.dirname(folder) != folder and folder_state(os.path.dirname(folder)) == "denied":
+        folder = os.path.dirname(folder)
+    return folder
+
+
+def describe_state(folder, state):
+    if state == "denied":
+        return f"Cannot read {folder}. {PERMISSION_HELP}"
+    if state == "not_a_folder":
+        return f"{folder} is a file, not a folder."
+    return f"This folder does not exist: {folder}"
+
+
+# --- the Music folder chosen in the app (saved in settings.json) --------------------------------
+def _read_settings():
+    try:
+        with open(paths.SETTINGS_FILE, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def saved_folder():
+    return _read_settings().get("music_folder") or ""
+
+
+def save_folder(folder):
+    data = _read_settings()
+    if folder:
+        data["music_folder"] = folder
+    else:
+        data.pop("music_folder", None)
+    with open(paths.SETTINGS_FILE, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+
+
 class AudioLocator:
-    def __init__(self, folders):
+    def __init__(self, folders, optional=()):
+        """folders: asked for by you, each problem is reported. optional: the usual places, only
+        reported when macOS blocks them (a missing one is normal)."""
         self.folders = []
-        for f in folders:
-            f = os.path.expanduser(f)
-            if os.path.isdir(f) and f not in self.folders:
+        self.problems = []                               # [{"folder", "state", "message"}]
+        for f, required in [(f, True) for f in folders] + [(f, False) for f in optional]:
+            f = os.path.abspath(os.path.expanduser(f))
+            if f in self.folders:
+                continue
+            state = folder_state(f)
+            if state == "ok":
                 self.folders.append(f)
+                continue
+            if state == "denied":
+                f = blocked_root(f)
+            if (required or state == "denied") and not any(p["folder"] == f for p in self.problems):
+                self.problems.append({"folder": f, "state": state, "message": describe_state(f, state),
+                                      "required": required})
+        if self.folders:          # music is readable: a blocked usual place is not worth a warning
+            self.problems = [p for p in self.problems if p["required"]]
         self.by_name, self.by_stem = {}, {}
         self.count = 0
         self.walk_errors = []
@@ -78,6 +174,7 @@ class AudioLocator:
         def on_error(err):
             self.walk_errors.append(str(err))
 
+        seen = set()          # the same Artist/Album/file in two folders (a copy) is indexed once
         for folder in self.folders:
             for root, dirs, files in os.walk(folder, onerror=on_error):
                 dirs[:] = [d for d in dirs if not d.startswith(".")]
@@ -87,6 +184,10 @@ class AudioLocator:
                     if os.path.splitext(name)[1].lower() not in AUDIO_EXTS:
                         continue
                     full = os.path.join(root, name)
+                    rel = _norm(os.path.relpath(full, folder))
+                    if rel in seen:
+                        continue
+                    seen.add(rel)
                     self.by_name.setdefault(_norm(name), []).append(full)
                     self.by_stem.setdefault(_stem_key(name), []).append(full)
                     self.count += 1
@@ -95,7 +196,7 @@ class AudioLocator:
 
     def _relative(self, path):
         for folder in self.folders:
-            if path.startswith(folder):
+            if path.startswith(folder + os.sep):
                 return path[len(folder):]
         return path
 
@@ -119,6 +220,7 @@ class AudioLocator:
     def locate(self, track):
         """(path, how). how: xml, remapped, indexed, title, ambiguous or missing.
         For missing/ambiguous tracks the path is the (unusable) one from the XML."""
+        import transitions          # here, so that copy_music.py works without numpy
         xml_path = transitions.location_to_path(track.get("location", ""))
         key = (xml_path, track.get("artist", ""), track.get("album", ""), track.get("name", ""))
         if key not in self.cache:                        # the answer depends on the track, not just the path
@@ -164,13 +266,32 @@ class AudioLocator:
 
 
 # --- shared locator used by the other scripts ---------------------------------------------------
-_locator = AudioLocator(DEFAULT_FOLDERS)
+def _default_locator():
+    chosen = saved_folder()
+    return AudioLocator([chosen] if chosen else [], DEFAULT_FOLDERS)
+
+
+_locator = _default_locator()
 
 
 def configure(folders):
     """Use these folders instead of the default ones."""
     global _locator
     _locator = AudioLocator(folders)
+    return _locator
+
+
+def choose_folder(folder):
+    """The Music folder picked in the app: checked, saved for next time, and used from now on.
+    An empty folder goes back to the usual places."""
+    global _locator
+    folder = os.path.abspath(os.path.expanduser(folder.strip())) if folder and folder.strip() else ""
+    if folder:
+        state = folder_state(folder)
+        if state != "ok":
+            raise ValueError(describe_state(folder, state))
+    save_folder(folder)
+    _locator = _default_locator()
     return _locator
 
 
@@ -189,10 +310,15 @@ def audio_path(track):
 
 def describe_folders():
     loc = _locator
+    lines = []
     if loc.folders:
-        return "Music folder: " + ", ".join(loc.folders)
-    return ("Music folder: none found (looked for " + ", ".join(DEFAULT_FOLDERS) +
-            "). Files are only read from the paths in the XML.")
+        lines.append("Music folder: " + ", ".join(loc.folders))
+    else:
+        lines.append("Music folder: none found (looked for " + ", ".join(DEFAULT_FOLDERS) +
+                     "). Files are only read from the paths in the XML.")
+    for p in loc.problems:
+        lines.append("  ! " + p["message"])
+    return "\n".join(lines)
 
 
 # --- command line: check how many tracks can be found --------------------------------------------
@@ -207,10 +333,6 @@ def main():
 
     tracks = load_library(resolve_xml(args.xml))
     print(describe_folders())
-    missing_folders = [f for f in (args.music_folder or DEFAULT_FOLDERS[:1])
-                       if not os.path.isdir(os.path.expanduser(f))]
-    for f in missing_folders:
-        print(f"  ! this folder does not exist: {f}")
 
     results = [(t, *locate(t)) for t in tracks]
     loc = locator()
@@ -219,8 +341,7 @@ def main():
     for err in loc.walk_errors[:3]:
         print(f"  ! could not read part of the folder: {err}")
     if loc.walk_errors:
-        print("    On macOS: System Settings > Privacy & Security > Files and Folders (or Full Disk "
-              "Access), and allow Terminal.")
+        print("    " + PERMISSION_HELP)
 
     how = {}
     for t, path, h in results:

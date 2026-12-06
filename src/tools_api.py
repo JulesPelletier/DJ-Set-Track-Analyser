@@ -66,8 +66,21 @@ class Tools:
             return 0
 
     def home(self):
-        return {"tracks": len(self.app.tracks), "music_folders": audiofiles.locator().folders,
+        loc = audiofiles.locator()
+        return {"tracks": len(self.app.tracks), "music_folders": loc.folders, "problems": loc.problems,
                 "acapellas": self._acapellas_made(), "sets_saved": self._sets_saved()}
+
+    def music_folder(self):
+        loc = audiofiles.locator()
+        return {"chosen": audiofiles.saved_folder(), "folders": loc.folders, "problems": loc.problems,
+                "walk_errors": loc.walk_errors[:3], "help": audiofiles.PERMISSION_HELP}
+
+    def set_music_folder(self, payload):
+        """Use another Music folder (empty: back to the usual places). Raises with the reason
+        (missing, blocked by macOS...) if the folder cannot be read."""
+        audiofiles.choose_folder(str(payload.get("folder") or ""))
+        self._items.clear()                       # the track lists must be built again
+        return self.music_folder()
 
     # --- acapellas: the list of tracks ---------------------------------------------------------
     def _build_items(self, source):
@@ -120,8 +133,10 @@ class Tools:
         for i in items:
             done = bool(i["stem"]) and f"{i['stem']} (Acapella).{ext}" in existing
             rows.append([i["id"], i["artist"], i["name"], i["status"], done])
-        return {"source": source, "format": ext, "out": str(out), "rows": rows,
-                "deps": self.deps(), "folders": audiofiles.locator().folders}
+        info = self.music_folder()
+        return {"source": source, "format": ext, "out": str(out), "rows": rows, "deps": self.deps(),
+                "folders": info["folders"], "problems": info["problems"], "chosen": info["chosen"],
+                "walk_errors": info["walk_errors"], "help": info["help"]}
 
     def acapella_start(self, payload):
         source, items = self._source_items(payload.get("source", "folder"))
@@ -203,6 +218,8 @@ class Tools:
             return self.acapella_list(query)
         if route == "/api/acapellas/status":
             return self.acap_job.status()
+        if route == "/api/music-folder":
+            return self.music_folder()
         if route == "/api/dig":
             return self.dig_info()
         if route == "/api/dig/status":
@@ -212,6 +229,8 @@ class Tools:
         return None
 
     def post(self, route, payload):
+        if route == "/api/music-folder":
+            return self.set_music_folder(payload)
         if route == "/api/acapellas/start":
             return self.acapella_start(payload)
         if route == "/api/acapellas/cancel":
